@@ -1,0 +1,24 @@
+name: Daily Heidelberg Job Agent Execution
+
+on:
+  schedule:
+    - cron: '0 18 * * *'  # Trigger daily at 20:00 Heidelberg time (18:00 UTC)
+  workflow_dispatch:      # Enable manual run trigger on GitHub dashboard
+
+jobs:
+  run-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Dependencies
+        run: pip install -r requirements.txt
+      - name: Execute Main Script
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+        run: python main.py
