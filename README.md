@@ -14,3 +14,4 @@ An automated AI agent designed for M.Sc. Macroeconomics students at Heidelberg U
    ```bash
    git clone [https://github.com/Saadkhalil413/job-agent-for-saad.git](https://github.com/Saadkhalil413/job-agent-for-saad.git)
    cd job-agent-for-saad
+   * Maintained by Saad Khalil
