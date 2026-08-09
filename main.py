@@ -19,11 +19,15 @@ resend.api_key = RESEND_API_KEY
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 SEEN_JOBS_FILE = "seen_jobs.json"
 
-# Geo-Radius Filter (~40 km near Heidelberg + Remote Germany)
-TARGET_LOCATIONS = [
-    "heidelberg", "mannheim", "ludwigshafen", "walldorf", 
-    "weinheim", "schwetzingen", "eppelheim", "dossenheim", 
-    "wiesloch", "leimen", "remote", "deutschland"
+# Preferred Regional Companies & Locations (Rhine-Neckar Area)
+LOCAL_LOCATIONS = [
+    "heidelberg", "mannheim", "walldorf", "ludwigshafen", 
+    "weinheim", "schwetzingen", "eppelheim", "wiesloch", "leimen"
+]
+
+TARGET_KEYWORDS = [
+    "werkstudent", "working student", "hiwi", "research assistant", 
+    "wissenschaftliche hilfskraft", "intern", "internship", "economics", "data"
 ]
 
 def load_seen_jobs():
@@ -39,31 +43,32 @@ def save_seen_jobs(seen_set):
     with open(SEEN_JOBS_FILE, "w") as f:
         json.dump(list(seen_set), f)
 
-def evaluate_job_with_ai(title, company, description, location):
-    """Evaluates suitability for an MSc Macroeconomics student at Heidelberg University."""
+def analyze_job_with_ai(title, company, description, location):
+    """Uses Gemini to summarize the role and verify fit for an M.Sc. Economics student."""
     if not client:
-        return {"relevant": True, "summary": "AI skipped (No API key set)."}
+        return {"relevant": True, "summary": "AI skipped (No API Key).", "role_type": "Student Role"}
 
     prompt = f"""
     You are a career counselor for an M.Sc. Macroeconomics student at Heidelberg University.
-    Analyze this opening:
+    Analyze this job opening:
     - Title: {title}
     - Company: {company}
     - Location: {location}
-    - Description Snippet: {description[:800]}
+    - Description: {description[:1000]}
 
-    Is this role relevant? 
-    Consider direct/indirect roles (Economics, Data Analyst, Quantitative Research, Finance, Business Analyst, HiWi/Research Assistant).
+    Evaluate if this is a student position (Werkstudent, Working Student, HiWi, Research Assistant, Internship) 
+    related to Economics, Finance, Data Analysis, Business, Quantitative Research, or Policy.
 
     Respond in EXACT JSON format:
     {{
         "relevant": true/false,
-        "role_type": "Werkstudent / Research Assistant / Internship / Full-Time",
-        "match_score": 1-10,
-        "summary": "One sentence explaining why it fits an economics profile."
+        "role_type": "Werkstudent / Research Assistant / Internship / Other",
+        "description_summary": "A concise 2-sentence summary of what this job involves and the main tasks.",
+        "economics_fit": "1 sentence explaining why it fits an economics background."
     }}
     """
     try:
+        # Updated to the latest stable model endpoint
         response = client.models.generate_content(
             model="gemini-2.5-flash",
             contents=prompt,
@@ -71,13 +76,19 @@ def evaluate_job_with_ai(title, company, description, location):
         text = response.text.replace("```json", "").replace("```", "").strip()
         return json.loads(text)
     except Exception as e:
-        return {"relevant": True, "match_score": 5, "summary": f"Parse fallback: {e}"}
+        return {
+            "relevant": True, 
+            "role_type": "Student Role", 
+            "description_summary": "Summary unavailable.", 
+            "economics_fit": f"Parse fallback: {e}"
+        }
 
 def fetch_jobs():
     seen_jobs = load_seen_jobs()
-    new_matches = []
+    local_matches = []
+    remote_matches = []
     
-    print("🔎 Checking active job feeds for Heidelberg region & Remote DE...")
+    print("🔎 Searching active job feeds for Student/Werkstudent positions...")
 
     try:
         res = requests.get("https://www.arbeitnow.com/api/job-board-api")
@@ -87,51 +98,86 @@ def fetch_jobs():
                 if job_id in seen_jobs:
                     continue
 
-                location = job.get("location", "").lower()
                 title = job.get("title", "")
+                title_lower = title.lower()
+                location = job.get("location", "").lower()
+                company = job.get("company_name", "")
+
+                # Filter strictly for student roles matching keywords
+                is_student_role = any(kw in title_lower for kw in TARGET_KEYWORDS)
                 
-                if any(loc in location for loc in TARGET_LOCATIONS):
-                    eval_res = evaluate_job_with_ai(
-                        title, job.get("company_name", ""), 
-                        job.get("description", ""), location
+                if is_student_role:
+                    eval_res = analyze_job_with_ai(
+                        title, company, job.get("description", ""), location
                     )
                     
                     if eval_res.get("relevant", False):
-                        new_matches.append({
+                        job_data = {
                             "title": title,
-                            "company": job.get("company_name"),
+                            "company": company,
                             "location": job.get("location"),
                             "url": job.get("url"),
                             "ai_info": eval_res
-                        })
+                        }
+                        
+                        # Categorize into Local (Heidelberg area) vs Remote
+                        if any(loc in location for loc in LOCAL_LOCATIONS):
+                            local_matches.append(job_data)
+                        elif "remote" in location or "deutschland" in location:
+                            remote_matches.append(job_data)
+                            
                         seen_jobs.add(job_id)
     except Exception as e:
         print(f"❌ Network/Fetch error: {e}")
 
     save_seen_jobs(seen_jobs)
-    return new_matches
+    return local_matches, remote_matches
 
-def send_daily_email(job_list):
-    if not job_list:
-        print("ℹ️ No new relevant positions found in the last 24 hours.")
+def send_daily_email(local_jobs, remote_jobs):
+    total_found = len(local_jobs) + len(remote_jobs)
+    if total_found == 0:
+        print("ℹ️ No new relevant student positions found in this run.")
         return
 
-    body = "<h2>🎯 Heidelberg & Remote Economics Job Digest</h2>\n"
-    for job in job_list:
-        ai = job.get("ai_info", {})
-        body += f"""
-        <div style="border-bottom: 1px solid #ddd; padding-bottom: 12px; margin-bottom: 12px;">
-            <h3><a href="{job['url']}">{job['title']}</a> — {job['company']}</h3>
-            <p><b>📍 Location:</b> {job['location']} | <b>Type:</b> {ai.get('role_type', 'N/A')}</p>
-            <p><b>🤖 AI Fit ({ai.get('match_score', 'N/A')}/10):</b> {ai.get('summary', '')}</p>
-        </div>
-        """
+    body = f"<h2>🎯 Daily Economics Student Job Digest ({total_found} New Roles)</h2>\n"
+
+    # SECTION 1: Local Positions (Heidelberg, Mannheim, Walldorf, SAP, BASF, etc.)
+    body += "<h2 style='color: #1a5f7a; border-bottom: 2px solid #1a5f7a;'>📍 Heidelberg & Rhine-Neckar Area Positions</h2>\n"
+    if local_jobs:
+        for job in local_jobs:
+            ai = job.get("ai_info", {})
+            body += f"""
+            <div style="border-bottom: 1px solid #ddd; padding-bottom: 12px; margin-bottom: 15px;">
+                <h3><a href="{job['url']}">{job['title']}</a> — {job['company']}</h3>
+                <p><b>📍 Location:</b> {job['location']} | <b>Type:</b> {ai.get('role_type', 'Werkstudent')}</p>
+                <p><b>📝 Description:</b> {ai.get('description_summary', '')}</p>
+                <p><b>💡 Economics Fit:</b> {ai.get('economics_fit', '')}</p>
+            </div>
+            """
+    else:
+        body += "<p><i>No new local positions found in the last 24 hours.</i></p>\n"
+
+    # SECTION 2: Remote Positions (Germany)
+    body += "<h2 style='color: #2b580c; border-bottom: 2px solid #2b580c; margin-top: 30px;'>💻 Remote Germany Positions</h2>\n"
+    if remote_jobs:
+        for job in remote_jobs:
+            ai = job.get("ai_info", {})
+            body += f"""
+            <div style="border-bottom: 1px solid #ddd; padding-bottom: 12px; margin-bottom: 15px;">
+                <h3><a href="{job['url']}">{job['title']}</a> — {job['company']}</h3>
+                <p><b>📍 Location:</b> {job['location']} | <b>Type:</b> {ai.get('role_type', 'Werkstudent')}</p>
+                <p><b>📝 Description:</b> {ai.get('description_summary', '')}</p>
+                <p><b>💡 Economics Fit:</b> {ai.get('economics_fit', '')}</p>
+            </div>
+            """
+    else:
+        body += "<p><i>No new remote positions found in the last 24 hours.</i></p>\n"
 
     try:
         r = resend.Emails.send({
             "from": "onboarding@resend.dev",
             "to": RECIPIENT_EMAIL,
-            "subject": f"🎯 {len(job_list)} New Jobs Found (Heidelberg & Nearby)",
+            "subject": f"🎯 {total_found} New Werkstudent & Research Jobs (Heidelberg & Remote)",
             "html": body
         })
         print("✅ Daily email digest successfully sent via Resend!")
@@ -140,16 +186,8 @@ def send_daily_email(job_list):
 
 def job_pipeline():
     print(f"\n🚀 Execution started at: {datetime.datetime.now()}")
-    matches = fetch_jobs()
-    send_daily_email(matches)
+    local_jobs, remote_jobs = fetch_jobs()
+    send_daily_email(local_jobs, remote_jobs)
 
 if __name__ == "__main__":
     job_pipeline()
-
-    # Schedule to run continuously locally at 20:00 (8:00 PM)
-    schedule.every().day.at("20:00").do(job_pipeline)
-    
-    print("⏰ Local Agent Scheduler running in background...")
-    while True:
-        schedule.run_pending()
-        time.sleep(60)
